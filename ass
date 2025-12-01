@@ -1,0 +1,129 @@
+import cv2
+import pytesseract
+import numpy as np
+from gtts import gTTS
+import pygame # Nova biblioteca
+import threading
+import time
+import os
+
+# --- CONFIGURAÇÃO DO TESSERACT (MUITO IMPORTANTE) ---
+# 1. Altere este caminho para o local exato do seu tesseract.exe no Windows
+pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+
+# --- CLASSE DE ESTADO PARA GERENCIAR VARIÁVEIS GLOBAIS ---
+class AppState:
+    def __init__(self):
+        self.is_speaking = False
+        self.last_spoken_time = time.time()
+        self.MIN_SPEAK_INTERVAL = 5.0 # Tempo mínimo em segundos para repetir a fala
+
+# Inicializa o estado do aplicativo
+app_state = AppState()
+
+# --- CONFIGURAÇÕES DE DESEMPENHO ---
+OCR_FREQUENCY = 10  # Roda o OCR a cada 10 frames
+frame_count = 0
+TEMP_AUDIO_FILE = "temp_speech.mp3"
+
+# Inicializa o mixer do pygame
+pygame.mixer.init()
+
+def speak_text(text):
+    """Função para falar o texto usando gTTS e pygame em uma thread separada."""
+    if app_state.is_speaking:
+        return
+
+    app_state.is_speaking = True
+    try:
+        print(f"FALANDO (gTTS/Pygame): {text}")
+        
+        # 1. Gera o arquivo MP3
+        tts = gTTS(text=text, lang='pt')
+        tts.save(TEMP_AUDIO_FILE)
+        
+        # 2. Reproduz o arquivo MP3 usando pygame
+        pygame.mixer.music.load(TEMP_AUDIO_FILE)
+        pygame.mixer.music.play()
+        
+        # Espera a reprodução terminar
+        while pygame.mixer.music.get_busy():
+            time.sleep(0.1)
+            
+    except Exception as e:
+        print(f"Erro ao falar com gTTS/Pygame: {e}")
+    finally:
+        app_state.is_speaking = False
+        # 3. Limpa o arquivo temporário
+        if os.path.exists(TEMP_AUDIO_FILE):
+            os.remove(TEMP_AUDIO_FILE)
+
+# --- INICIALIZAÇÃO DA CÂMERA ---
+# Usando cv2.CAP_DSHOW para evitar o erro MSMF no Windows
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW) 
+
+if not cap.isOpened():
+    print("Erro: Não foi possível abrir a câmera.")
+    exit()
+
+print("Câmera aberta. Pressione 'q' para sair.")
+
+while True:
+    ret, frame = cap.read()
+
+    if not ret:
+        print("Erro: Não foi possível receber o frame (fim do stream?).")
+        break
+
+    # Pré-processamento
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    _, binary = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)
+    display_frame = frame.copy()
+    
+    # Lógica de Desempenho: Roda o OCR apenas na frequência definida
+    if frame_count % OCR_FREQUENCY == 0:
+        try:
+            frame_rgb = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+            
+            # Chama o Tesseract
+            texto = pytesseract.image_to_string(frame_rgb, lang="por").strip()
+            
+            # Lógica de Fala
+            if texto and len(texto) > 5: # Ignora textos muito curtos (ruído)
+                current_text = texto.lower().replace('\n', ' ').strip()
+                
+                # Fala se:
+                # 1. Não estiver falando no momento E
+                # 2. Já tiver passado o tempo mínimo de intervalo
+                if not app_state.is_speaking and (time.time() - app_state.last_spoken_time) > app_state.MIN_SPEAK_INTERVAL:
+                    # Inicia a fala em uma thread separada
+                    speech_thread = threading.Thread(target=speak_text, args=(current_text,))
+                    speech_thread.start()
+                    app_state.last_spoken_time = time.time() # Atualiza o tempo da última fala
+                
+                # Exibe o texto extraído na tela
+                cv2.putText(display_frame, f"OCR: {texto[:50]}...", (10, 30), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2, cv2.LINE_AA)
+            else:
+                cv2.putText(display_frame, "OCR: Nenhum texto encontrado", (10, 30), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2, cv2.LINE_AA)
+
+        except pytesseract.TesseractError as e:
+            cv2.putText(display_frame, "ERRO TESSERACT: Verifique a configuracao!", (10, 30), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2, cv2.LINE_AA)
+            
+    frame_count += 1
+
+    # Exibe o frame
+    cv2.imshow('OCR com TTS (gTTS/Pygame)', display_frame)
+
+    # Pressione 'q' para sair do loop
+    if cv2.waitKey(1) == ord('q'):
+        break
+
+# Libera a captura e fecha todas as janelas
+cap.release()
+cv2.destroyAllWindows()
+# Finaliza o mixer do pygame
+pygame.mixer.quit()
+print("Programa encerrado.")
